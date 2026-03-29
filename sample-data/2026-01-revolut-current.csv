@@ -1,0 +1,4 @@
+Month,Source Label,Completed Date,Counterparty,Category,Amount,Direction,Entry Type,Closing Balance
+2026-01,Revolut Current,2026-01-09,Coffee,Food,24.50,out,expense,820.30
+2026-01,Revolut Current,2026-01-14,Underground,Transport,48.00,out,expense,772.30
+2026-01,Revolut Current,2026-01-21,Savings Pot,Travel Fund,120.00,out,savings_funding,652.30

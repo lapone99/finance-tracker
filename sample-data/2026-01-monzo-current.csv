@@ -1,0 +1,6 @@
+Month,Source Label,Date,Merchant,Category,Amount,Flow,Entry Type,Closing Balance
+2026-01,Monzo Current,2026-01-05,Landlord,Housing,1200,out,expense,4120
+2026-01,Monzo Current,2026-01-07,Supermarket,Groceries,286.40,out,expense,3833.60
+2026-01,Monzo Current,2026-01-10,Marcus,Emergency Fund,400,out,savings_funding,3433.60
+2026-01,Monzo Current,2026-01-10,Brokerage,Investing,750,out,investment_funding,2683.60
+2026-01,Monzo Current,2026-01-25,Employer,Salary,5200,in,income,7883.60

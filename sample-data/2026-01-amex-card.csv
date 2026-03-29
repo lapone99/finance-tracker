@@ -1,0 +1,5 @@
+Month,Source Label,Posted Date,Description,Category,Amount,Kind,Closing Balance
+2026-01,Amex Card,2026-01-03,Flight,Travel,420,expense,980
+2026-01,Amex Card,2026-01-12,Hotel,Travel,260,expense,1240
+2026-01,Amex Card,2026-01-20,Online Refund,Shopping,40,refund,1200
+2026-01,Amex Card,2026-01-28,Direct Debit,Card Payment,1200,payment,0
