@@ -1,196 +1,175 @@
-import { applyImportToDraft, parseImportFile } from "./lib/importer.js";
-import { buildDashboardModel, createMonthlySnapshot, getReviewMonths, getTargetMonth } from "./lib/calculations.js";
-import { createStore } from "./state/store.js";
-import { createInitialState, createSourceFromTemplate } from "./state/defaults.js";
+import {
+  addSource,
+  connectProvider,
+  fetchAppState,
+  importManualFiles,
+  resetAppState,
+  syncProvider,
+  toggleMonthLock,
+  toggleMonthSkip,
+  updateFireScenario,
+  updateMeta,
+  updateSource
+} from "./lib/api.js";
 import { renderApp } from "./ui/render.js";
 
 const root = document.querySelector("#app");
 const uiState = {
   flash: null,
-  reviewMonth: null
+  reviewMonth: null,
+  loading: true
 };
 
-function hydrateDerivedState(rawState) {
-  const reviewMonths = getReviewMonths(rawState);
-  const snapshotByMonth = Object.fromEntries(
-    reviewMonths.map((month) => [month, createMonthlySnapshot(rawState, month)])
-  );
+let appState = null;
 
-  return {
-    ...rawState,
-    reviewMonths,
-    snapshotByMonth
+function setFlash(tone, title, message) {
+  uiState.flash = {
+    tone,
+    title,
+    message
   };
-}
-
-function withFlash(tone, title, message) {
-  uiState.flash = { tone, title, message };
-  window.clearTimeout(withFlash.timer);
-  withFlash.timer = window.setTimeout(() => {
+  window.clearTimeout(setFlash.timer);
+  setFlash.timer = window.setTimeout(() => {
     uiState.flash = null;
     render();
-  }, 4800);
+  }, 5000);
 }
 
-const store = createStore(() => {
+function applyServerPayload(payload) {
+  appState = payload;
+
+  if (!uiState.reviewMonth || !appState.reviewMonths.includes(uiState.reviewMonth)) {
+    uiState.reviewMonth = appState.reviewMonths[0] || appState.targetMonth;
+  }
+
+  if (payload.importResult) {
+    if (payload.importResult.results.length && payload.importResult.errors.length) {
+      setFlash(
+        "warning",
+        "Imported with warnings",
+        `${payload.importResult.results.join(", ")}. ${payload.importResult.errors.join(" ")}`
+      );
+    } else if (payload.importResult.results.length) {
+      setFlash(
+        "success",
+        "Import complete",
+        `${payload.importResult.results.length} file${payload.importResult.results.length === 1 ? "" : "s"} processed for ${payload.targetMonth}.`
+      );
+    } else if (payload.importResult.errors.length) {
+      setFlash("danger", "Import rejected", payload.importResult.errors.join(" "));
+    }
+  }
+
+  if (payload.connectionResult?.redirectUrl) {
+    window.location.assign(payload.connectionResult.redirectUrl);
+    return;
+  }
+
   render();
-});
-
-function getRawState() {
-  return store.getState();
-}
-
-function getState() {
-  return hydrateDerivedState(getRawState());
 }
 
 function render() {
-  const state = getState();
-  const targetMonth = getTargetMonth(getRawState());
-  if (!uiState.reviewMonth || !state.reviewMonths.includes(uiState.reviewMonth)) {
-    uiState.reviewMonth = state.reviewMonths[0] || targetMonth;
+  if (uiState.loading || !appState) {
+    root.innerHTML = `
+      <div class="app">
+        <section class="section">
+          <div class="callout" data-tone="warning">
+            <strong>Loading server-backed finance tracker</strong>
+            <p class="tiny-copy">Fetching connections, snapshots, and sync status.</p>
+          </div>
+        </section>
+      </div>
+    `;
+    return;
   }
 
-  const dashboard = buildDashboardModel(getRawState());
   renderApp(root, {
-    state,
-    dashboard,
-    targetMonth,
+    state: appState,
+    dashboard: appState.dashboard,
+    targetMonth: appState.targetMonth,
     reviewMonth: uiState.reviewMonth,
     flash: uiState.flash
   });
 }
 
-function updateSourceField(sourceId, field, value) {
-  store.update((draft) => {
-    const source = draft.config.sources.find((item) => item.id === sourceId);
-    if (!source) {
-      return;
-    }
-
-    source[field] = value;
-    if (field === "name" && !source.accountLabel) {
-      source.accountLabel = value;
-    }
-  });
-}
-
-function toggleSkip(sourceId) {
-  const targetMonth = getTargetMonth(getRawState());
-  store.update((draft) => {
-    const monthRecord = draft.months[targetMonth] || {
-      month: targetMonth,
-      locked: false,
-      notes: "",
-      imports: {},
-      skippedSourceIds: []
-    };
-
-    if (monthRecord.skippedSourceIds.includes(sourceId)) {
-      monthRecord.skippedSourceIds = monthRecord.skippedSourceIds.filter((id) => id !== sourceId);
-    } else {
-      delete monthRecord.imports[sourceId];
-      monthRecord.skippedSourceIds.push(sourceId);
-    }
-
-    draft.months[targetMonth] = monthRecord;
-  });
-
-  withFlash("success", "Month updated", "The bundle checklist has been updated for the current target month.");
-}
-
-async function importFiles(fileList) {
-  const targetMonth = getTargetMonth(getRawState());
-  const results = [];
-  const errors = [];
-
-  for (const file of fileList) {
-    const text = await file.text();
-    try {
-      const parsedImport = parseImportFile({
-        state: getRawState(),
-        fileName: file.name,
-        text,
-        targetMonth
-      });
-
-      const existingImport = getRawState().months[targetMonth]?.imports?.[parsedImport.sourceId];
-      if (
-        existingImport &&
-        !window.confirm(`Replace ${parsedImport.sourceName} for ${targetMonth} with "${file.name}"?`)
-      ) {
-        errors.push(`Skipped replacing ${parsedImport.sourceName}.`);
-        continue;
-      }
-
-      store.update((draft) => {
-        applyImportToDraft(draft, parsedImport);
-      });
-      results.push(`${parsedImport.sourceName} imported`);
-      uiState.reviewMonth = targetMonth;
-    } catch (error) {
-      errors.push(error.message);
-    }
-  }
-
-  if (results.length && !errors.length) {
-    withFlash("success", "Import complete", `${results.length} file${results.length === 1 ? "" : "s"} imported for ${targetMonth}.`);
-  } else if (results.length && errors.length) {
-    withFlash("warning", "Imported with warnings", `${results.join(", ")}. ${errors.join(" ")}`);
-  } else if (errors.length) {
-    withFlash("danger", "Import rejected", errors.join(" "));
-  }
-
+async function refreshState() {
+  uiState.loading = true;
   render();
+  const payload = await fetchAppState();
+  uiState.loading = false;
+  applyServerPayload(payload);
+}
+
+async function bootstrap() {
+  const url = new URL(window.location.href);
+  const connected = url.searchParams.get("connected");
+  const error = url.searchParams.get("error");
+  await refreshState();
+
+  if (connected) {
+    setFlash("success", "Connection updated", `${connected} connected and synced.`);
+  }
+  if (error) {
+    setFlash("danger", "Connection failed", error);
+  }
+  if (connected || error) {
+    url.searchParams.delete("connected");
+    url.searchParams.delete("error");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+  }
 }
 
 root.addEventListener("change", async (event) => {
   const target = event.target;
 
-  if (target.matches("[data-source-id][data-field]")) {
-    const { sourceId, field } = target.dataset;
-    const value = target.type === "checkbox" ? target.checked : target.value;
-    updateSourceField(sourceId, field, value);
-    return;
-  }
+  try {
+    if (target.matches("[data-source-id][data-field]")) {
+      const { sourceId, field } = target.dataset;
+      const value = target.type === "checkbox" ? target.checked : target.value;
+      applyServerPayload(await updateSource(sourceId, { [field]: value }));
+      return;
+    }
 
-  if (target.matches("[data-meta-field='trackingStartMonth']")) {
-    store.update((draft) => {
-      draft.meta.trackingStartMonth = target.value;
-      draft.config.sources.forEach((source) => {
-        if (!source.activeFrom) {
-          source.activeFrom = target.value;
-        }
-      });
-    });
-    withFlash("success", "Timeline updated", `Tracking now starts from ${target.value}.`);
-    return;
-  }
+    if (target.matches("[data-meta-field='trackingStartMonth']")) {
+      applyServerPayload(await updateMeta({ trackingStartMonth: target.value }));
+      setFlash("success", "Timeline updated", `Tracking now starts from ${target.value}.`);
+      return;
+    }
 
-  if (target.matches("[data-ui-field='reviewMonth']")) {
-    uiState.reviewMonth = target.value;
-    render();
-    return;
-  }
+    if (target.matches("[data-ui-field='reviewMonth']")) {
+      uiState.reviewMonth = target.value;
+      render();
+      return;
+    }
 
-  if (target.matches("[data-fire-field]")) {
-    const { fireField } = target.dataset;
-    const nextValue =
-      target.value === "" || target.value === "null" ? null : Number.parseFloat(target.value);
+    if (target.matches("[data-fire-field]")) {
+      const { fireField } = target.dataset;
+      const nextValue =
+        target.value === "" || target.value === "null" ? null : Number.parseFloat(target.value);
+      applyServerPayload(
+        await updateFireScenario({
+          [fireField]: Number.isNaN(nextValue) ? null : nextValue
+        })
+      );
+      return;
+    }
 
-    store.update((draft) => {
-      draft.fireScenario[fireField] = Number.isNaN(nextValue) ? null : nextValue;
-    });
-    return;
-  }
-
-  if (target.id === "importFiles" && target.files?.length) {
-    await importFiles([...target.files]);
-    target.value = "";
+    if (target.id === "importFiles" && target.files?.length) {
+      const files = await Promise.all(
+        [...target.files].map(async (file) => ({
+          name: file.name,
+          text: await file.text()
+        }))
+      );
+      applyServerPayload(await importManualFiles(appState.targetMonth, files));
+      target.value = "";
+    }
+  } catch (error) {
+    setFlash("danger", "Action failed", error.message);
   }
 });
 
-root.addEventListener("click", (event) => {
+root.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-action]");
   if (!button) {
     return;
@@ -198,54 +177,58 @@ root.addEventListener("click", (event) => {
 
   const action = button.dataset.action;
 
-  if (action === "toggle-skip") {
-    toggleSkip(button.dataset.sourceId);
-    return;
-  }
-
-  if (action === "toggle-lock") {
-    const { month } = button.dataset;
-    store.update((draft) => {
-      const monthRecord = draft.months[month];
-      if (!monthRecord) {
-        return;
-      }
-
-      monthRecord.locked = !monthRecord.locked;
-    });
-    withFlash("success", "Month status changed", `Review lock updated for ${month}.`);
-    return;
-  }
-
-  if (action === "add-source") {
-    const templateSelect = document.querySelector("#newSourceTemplate");
-    const nameInput = document.querySelector("#newSourceName");
-    const templateId = templateSelect.value;
-    const customName = nameInput.value.trim();
-
-    store.update((draft) => {
-      const source = createSourceFromTemplate(templateId, draft.meta.trackingStartMonth);
-      if (customName) {
-        source.name = customName;
-        source.accountLabel = customName;
-      }
-      draft.config.sources.push(source);
-    });
-
-    nameInput.value = "";
-    withFlash("success", "Source added", "A new known-template source has been added to the expected bundle.");
-    return;
-  }
-
-  if (action === "reset-app") {
-    if (!window.confirm("Reset all local tracker data in this browser?")) {
+  try {
+    if (action === "toggle-skip") {
+      applyServerPayload(await toggleMonthSkip(appState.targetMonth, button.dataset.sourceId));
+      setFlash("success", "Month updated", "The manual import checklist has been updated.");
       return;
     }
 
-    store.setState(createInitialState());
-    uiState.reviewMonth = null;
-    withFlash("warning", "Local data reset", "The tracker has been reset to the default empty state.");
+    if (action === "toggle-lock") {
+      applyServerPayload(await toggleMonthLock(button.dataset.month));
+      setFlash("success", "Month status changed", `Review lock updated for ${button.dataset.month}.`);
+      return;
+    }
+
+    if (action === "add-source") {
+      const templateSelect = document.querySelector("#newSourceTemplate");
+      const nameInput = document.querySelector("#newSourceName");
+      applyServerPayload(
+        await addSource({
+          templateId: templateSelect.value,
+          name: nameInput.value.trim()
+        })
+      );
+      nameInput.value = "";
+      setFlash("success", "Source added", "A new manual or fallback source is ready for imports.");
+      return;
+    }
+
+    if (action === "reset-app") {
+      if (!window.confirm("Reset all server-backed tracker data for this demo?")) {
+        return;
+      }
+      applyServerPayload(await resetAppState());
+      uiState.reviewMonth = null;
+      setFlash("warning", "Data reset", "The tracker has been reset to the default connected-account demo state.");
+      return;
+    }
+
+    if (action === "connect-provider") {
+      applyServerPayload(await connectProvider(button.dataset.connectionId));
+      return;
+    }
+
+    if (action === "sync-provider") {
+      applyServerPayload(await syncProvider(button.dataset.connectionId));
+      setFlash("success", "Sync started", "The selected provider has been synced.");
+    }
+  } catch (error) {
+    setFlash("danger", "Action failed", error.message);
   }
 });
 
-render();
+bootstrap().catch((error) => {
+  uiState.loading = false;
+  setFlash("danger", "Startup failed", error.message);
+});

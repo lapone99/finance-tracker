@@ -180,6 +180,7 @@ a {
 .spotlight-grid,
 .meta-list,
 .metric-grid,
+.connection-grid,
 .fire-results,
 .source-grid,
 .summary-grid,
@@ -441,6 +442,11 @@ a {
   grid-template-columns: repeat(auto-fit, minmax(275px, 1fr));
 }
 
+.connection-grid {
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+}
+
+.connection-card,
 .source-card,
 .review-card,
 .summary-card,
@@ -451,6 +457,7 @@ a {
   background: rgba(255, 255, 255, 0.62);
 }
 
+.connection-head,
 .source-head,
 .review-head,
 .summary-head {
@@ -461,6 +468,7 @@ a {
   margin-bottom: 0.8rem;
 }
 
+.connection-head h3,
 .source-head h3,
 .review-head h3,
 .summary-head h3,
@@ -469,6 +477,7 @@ a {
   font-size: 1.05rem;
 }
 
+.connection-copy,
 .source-copy,
 .review-copy,
 .summary-copy,
@@ -488,6 +497,8 @@ a {
 }
 
 .status-pill[data-state="complete"],
+.status-pill[data-state="connected"],
+.source-status[data-state="synced"],
 .source-status[data-state="complete"] {
   background: rgba(15, 111, 106, 0.13);
   color: var(--teal);
@@ -495,6 +506,8 @@ a {
 }
 
 .status-pill[data-state="missing"],
+.status-pill[data-state="error"],
+.status-pill[data-state="unsupported"],
 .source-status[data-state="missing"] {
   background: rgba(184, 93, 64, 0.1);
   color: var(--coral);
@@ -502,13 +515,17 @@ a {
 }
 
 .status-pill[data-state="skipped"],
+.status-pill[data-state="provider_check_required"],
+.status-pill[data-state="awaiting_authorization"],
+.status-pill[data-state="manual_only"],
 .source-status[data-state="skipped"] {
   background: rgba(215, 162, 74, 0.12);
   color: #8b6021;
   border-color: rgba(215, 162, 74, 0.25);
 }
 
-.status-pill[data-state="locked"] {
+.status-pill[data-state="locked"],
+.status-pill[data-state="not_connected"] {
   background: rgba(17, 34, 31, 0.08);
 }
 

@@ -3,7 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "python3 -m http.server 4173",
-    "test": "node --test"
+    "dev": "node server.js",
+    "start": "npm run dev",
+    "test": "node --test",
+    "verify": "npm test",
+    "smoke": "node ./scripts/http-smoke.mjs",
+    "accept": "npm run verify && npm run smoke"
   }
 }

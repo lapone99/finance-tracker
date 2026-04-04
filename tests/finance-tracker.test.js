@@ -12,6 +12,9 @@ import {
   createMonthlySnapshot,
   getTargetMonth
 } from "../src/lib/calculations.js";
+import { createAppStore } from "../backend/store.js";
+import { createTrueLayerClient } from "../backend/truelayer.js";
+import { startConnection, syncConnection } from "../backend/sync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sampleDir = path.resolve(__dirname, "../sample-data");
@@ -196,4 +199,63 @@ test("fire projection distinguishes accessible FI from pension-supported retirem
   assert.equal(projection.accessibleFiMonth !== null, true);
   assert.equal(projection.retirementFiMonth !== null, true);
   assert.ok(projection.retirementFiMonth >= projection.accessibleFiMonth);
+});
+
+test("mock TrueLayer connection backfills data and marks the month as synced", async () => {
+  const tempDir = fs.mkdtempSync(path.join(__dirname, "tmp-store-"));
+  const filePath = path.join(tempDir, "state.json");
+  const store = await createAppStore(filePath);
+  const client = createTrueLayerClient({
+    baseRedirectUri: "http://127.0.0.1:4173"
+  });
+
+  try {
+    const result = await startConnection(store, client, "connection-monzo", "http://127.0.0.1:4173");
+    assert.match(result.redirectUrl, /connected=connection-monzo/);
+
+    const state = await store.getState();
+    const connection = state.connections.find((item) => item.id === "connection-monzo");
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const bundle = buildMonthBundleView(state, currentMonth);
+    const monzoSource = bundle.sources.find((source) => source.id === "monzo-main");
+
+    assert.equal(connection.status, "connected");
+    assert.equal(monzoSource.status, "synced");
+    assert.ok(state.monthlySnapshots[currentMonth]);
+    assert.ok(
+      state.monthlySnapshots[currentMonth].imports.some(
+        (record) => record.sourceKind === "truelayer" && record.connectionId === "connection-monzo"
+      )
+    );
+    assert.ok(
+      state.normalizedEntries.some(
+        (entry) => entry.connectionId === "connection-monzo" && entry.rowType === "cash_salary"
+      )
+    );
+    assert.ok(
+      state.normalizedEntries.some(
+        (entry) => entry.connectionId === "connection-monzo" && entry.rowType === "investment_contribution"
+      )
+    );
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("manual-only providers reject connected sync actions", async () => {
+  const tempDir = fs.mkdtempSync(path.join(__dirname, "tmp-store-"));
+  const filePath = path.join(tempDir, "state.json");
+  const store = await createAppStore(filePath);
+  const client = createTrueLayerClient({
+    baseRedirectUri: "http://127.0.0.1:4173"
+  });
+
+  try {
+    await assert.rejects(
+      () => syncConnection(store, client, "connection-trading212"),
+      /Manual-only providers cannot be synced through TrueLayer/
+    );
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

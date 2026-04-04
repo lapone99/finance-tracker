@@ -23,36 +23,60 @@ function renderFlash(flash) {
   `;
 }
 
+function connectionStatusLabel(connection) {
+  const labels = {
+    connected: "connected",
+    not_connected: "ready to connect",
+    provider_check_required: "provider check required",
+    awaiting_authorization: "waiting for consent",
+    unsupported: "unsupported",
+    error: "error",
+    manual_only: "manual only"
+  };
+
+  return labels[connection.status] || connection.status.replace(/_/g, " ");
+}
+
+function formatDateTime(value) {
+  if (!value) {
+    return "Not yet";
+  }
+
+  return new Date(value).toLocaleString("en-GB");
+}
+
 function renderHero(targetMonth, state) {
-  const activeSourceCount = state.config.sources.filter((source) => source.active).length;
+  const connectedCount = state.connections.filter((connection) => connection.status === "connected").length;
+  const manualOnlyCount = state.connections.filter((connection) => connection.manualOnly).length;
+
   return `
     <section class="hero">
       <div class="hero-panel">
         <span class="eyebrow">Northstar FIRE Tracker</span>
-        <h1>Deterministic monthly finance reviews.</h1>
+        <h1>Connected accounts with deterministic monthly review.</h1>
         <p>
-          Upload your known bank, investment, pension, and compensation spreadsheets.
-          The app targets the earliest incomplete month, normalizes the numbers, and
-          keeps your savings rate and FIRE outlook grounded in one place.
+          Sync supported banks through TrueLayer, keep manual fallbacks for unsupported providers,
+          and roll everything into one ledger for savings-rate tracking and FIRE planning.
         </p>
         <div class="hero-meta">
           <div class="meta-pill"><strong>Next month:</strong> ${escapeHtml(monthLabel(targetMonth))}</div>
           <div class="meta-pill"><strong>Tracking from:</strong> ${escapeHtml(monthLabel(state.meta.trackingStartMonth))}</div>
-          <div class="meta-pill"><strong>Active sources:</strong> ${activeSourceCount}</div>
+          <div class="meta-pill"><strong>Connected:</strong> ${connectedCount}</div>
+          <div class="meta-pill"><strong>Manual fallbacks:</strong> ${manualOnlyCount}</div>
         </div>
       </div>
       <aside class="spotlight-panel">
         <div>
-          <span class="eyebrow" style="background: rgba(215, 162, 74, 0.16); color: #f7d58f;">Signal design</span>
+          <span class="eyebrow" style="background: rgba(215, 162, 74, 0.16); color: #f7d58f;">TrueLayer-first</span>
           <p>
-            Personal and all-in savings rates live side by side so stock compensation and employer pension
-            match do not disappear inside a single ambiguous metric.
+            Monzo, Revolut, and conditional Amex support can sync into the server-backed ledger.
+            Trading 212, Aviva, and StockPlan Connect stay visible as manual-only providers in v1.
           </p>
         </div>
         <div class="callout" data-tone="warning">
-          <strong>Strict import mode</strong>
+          <strong>Fallbacks stay in the product</strong>
           <p class="tiny-copy">
-            v1 expects the exact CSV column layouts shown below. Unknown files are rejected on purpose.
+            If a connection is unsupported or stale, you can still fill the month with strict CSV imports using the same normalized ledger.
           </p>
         </div>
       </aside>
@@ -80,11 +104,120 @@ function renderMetrics(dashboard) {
   `;
 }
 
+function renderConnectionCard(connection, sourceMap) {
+  const linkedLabels = (connection.linkedManualSourceIds || [])
+    .map((sourceId) => sourceMap.get(sourceId)?.name || sourceId)
+    .join(", ");
+  const canConnect = !connection.manualOnly && ["not_connected", "provider_check_required", "error"].includes(connection.status);
+  const canSync = !connection.manualOnly && connection.status === "connected";
+  const hasProvider = Boolean(connection.providerId);
+  const scopeText = connection.availableScopes?.length ? connection.availableScopes.join(", ") : "Waiting for provider verification";
+
+  return `
+    <article class="connection-card">
+      <div class="connection-head">
+        <div>
+          <h3>${escapeHtml(connection.displayName)}</h3>
+          <p class="connection-copy">
+            ${escapeHtml(connection.providerKind === "truelayer" ? "TrueLayer connection" : "Manual-only provider")}
+          </p>
+        </div>
+        <span class="status-pill" data-state="${escapeHtml(connection.status)}">${escapeHtml(connectionStatusLabel(connection))}</span>
+      </div>
+      <div class="mini-stats">
+        <div class="mini-stat"><span>Category</span><strong>${escapeHtml(connection.connectionCategory.replace(/_/g, " "))}</strong></div>
+        <div class="mini-stat"><span>Last sync</span><strong>${escapeHtml(formatDateTime(connection.lastSuccessfulSyncAt))}</strong></div>
+        <div class="mini-stat"><span>Provider id</span><strong>${escapeHtml(connection.providerId || "Pending")}</strong></div>
+        <div class="mini-stat"><span>Linked fallback</span><strong>${escapeHtml(linkedLabels || "None")}</strong></div>
+      </div>
+      <p class="tiny-copy" style="margin-top: 0.9rem;">
+        ${
+          connection.manualOnly
+            ? "This provider stays on the manual-import path in v1."
+            : hasProvider
+              ? `Verified scopes: ${scopeText}.`
+              : `The app will verify this provider against the TrueLayer provider list before connecting. ${scopeText}.`
+        }
+      </p>
+      ${
+        connection.latestError
+          ? `
+            <div class="callout" data-tone="danger" style="margin-top: 0.9rem;">
+              <strong>Latest issue</strong>
+              <p class="tiny-copy">${escapeHtml(connection.latestError)}</p>
+            </div>
+          `
+          : ""
+      }
+      <div class="button-row" style="margin-top: 0.95rem;">
+        ${
+          canConnect
+            ? `<button class="button" type="button" data-action="connect-provider" data-connection-id="${escapeHtml(connection.id)}">
+                ${connection.status === "error" ? "Reconnect" : "Connect"}
+              </button>`
+            : ""
+        }
+        ${
+          canSync
+            ? `<button class="ghost-button" type="button" data-action="sync-provider" data-connection-id="${escapeHtml(connection.id)}">
+                Sync now
+              </button>`
+            : ""
+        }
+      </div>
+    </article>
+  `;
+}
+
+function renderConnectionsSection(state) {
+  const connectedCount = state.connections.filter((connection) => connection.status === "connected").length;
+  const reconnectCount = state.connections.filter((connection) =>
+    ["error", "unsupported", "provider_check_required"].includes(connection.status)
+  ).length;
+  const sourceMap = new Map(state.config.sources.map((source) => [source.id, source]));
+
+  return `
+    <section class="section">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Connections</h2>
+          <p class="section-copy">
+            Connected providers sync into the backend ledger. Manual-only providers stay configured here so the review flow can still track them alongside synced banks.
+          </p>
+        </div>
+        <div class="stack">
+          <span class="status-pill" data-state="${connectedCount ? "connected" : "not_connected"}">${connectedCount} connected</span>
+          <span class="status-pill" data-state="${reconnectCount ? "error" : "complete"}">
+            ${reconnectCount ? `${reconnectCount} need attention` : "provider checks green"}
+          </span>
+        </div>
+      </div>
+      <div class="connection-grid">
+        ${state.connections.map((connection) => renderConnectionCard(connection, sourceMap)).join("")}
+      </div>
+    </section>
+  `;
+}
+
 function renderSourceCard(source, bundleView) {
   const statusSource = bundleView.sources.find((item) => item.id === source.id);
   const status = statusSource?.status || "missing";
   const template = getTemplateById(source.templateId);
   const importRecord = statusSource?.importRecord;
+  const linkedConnection = statusSource?.linkedConnection || null;
+  const importDetails =
+    importRecord?.sourceKind === "truelayer"
+      ? [
+          ["Synced via", importRecord.sourceName || linkedConnection?.displayName || "TrueLayer"],
+          ["Sync run", importRecord.syncRunId || "Current month sync"],
+          ["Provider", importRecord.providerId || linkedConnection?.providerId || "Pending"]
+        ]
+      : importRecord
+        ? [
+            ["Imported file", importRecord.fileName || "Manual import"],
+            ["Imported at", importRecord.importedAt ? new Date(importRecord.importedAt).toLocaleString("en-GB") : "Saved"]
+          ]
+        : [];
 
   return `
     <article class="source-card">
@@ -93,11 +226,21 @@ function renderSourceCard(source, bundleView) {
           <h3>${escapeHtml(source.name)}</h3>
           <p class="source-copy">${escapeHtml(template?.label || source.templateId)}</p>
         </div>
-        <span class="source-status" data-state="${escapeHtml(status)}">${escapeHtml(status)}</span>
+        <span class="source-status" data-state="${escapeHtml(status)}">${escapeHtml(status === "synced" ? "synced" : status)}</span>
       </div>
+      ${
+        linkedConnection
+          ? `
+            <p class="tiny-copy" style="margin-bottom: 0.95rem;">
+              Linked provider: <strong>${escapeHtml(linkedConnection.displayName)}</strong> (${escapeHtml(connectionStatusLabel(linkedConnection))}).
+              ${linkedConnection.manualOnly ? "This source relies on manual uploads." : "If the provider sync covers this month, the checklist counts it as satisfied."}
+            </p>
+          `
+          : ""
+      }
       <div class="form-grid">
         <div class="field">
-          <label for="source-name-${escapeHtml(source.id)}">Source label</label>
+          <label for="source-name-${escapeHtml(source.id)}">Manual import label</label>
           <input id="source-name-${escapeHtml(source.id)}" data-source-id="${escapeHtml(source.id)}" data-field="name" value="${escapeHtml(source.name)}" />
         </div>
         <div class="field">
@@ -149,11 +292,19 @@ function renderSourceCard(source, bundleView) {
         </button>
       </div>
       ${
-        importRecord
+        importDetails.length
           ? `
             <div class="mini-stats" style="margin-top: 0.95rem;">
-              <div class="mini-stat"><span>Imported file</span><strong>${escapeHtml(importRecord.fileName)}</strong></div>
-              <div class="mini-stat"><span>Imported at</span><strong>${escapeHtml(new Date(importRecord.importedAt).toLocaleString("en-GB"))}</strong></div>
+              ${importDetails
+                .map(
+                  ([label, value]) => `
+                    <div class="mini-stat">
+                      <span>${escapeHtml(label)}</span>
+                      <strong>${escapeHtml(value)}</strong>
+                    </div>
+                  `
+                )
+                .join("")}
             </div>
           `
           : ""
@@ -167,10 +318,10 @@ function renderSetupSection(state, bundleView) {
     <section class="section">
       <div class="section-header">
         <div>
-          <h2 class="section-title">Setup & Sources</h2>
+          <h2 class="section-title">Fallback Imports</h2>
           <p class="section-copy">
-            Configure the sources the app expects each month. The source label here must match the
-            <code>Source Label</code> column inside the uploaded CSV.
+            These sources define the manual fallback path. The <code>Manual import label</code> must match the
+            <code>Source Label</code> column in uploaded CSVs, but connected providers can satisfy the checklist automatically once a sync lands for the month.
           </p>
         </div>
       </div>
@@ -180,7 +331,7 @@ function renderSetupSection(state, bundleView) {
           <div class="summary-head">
             <div>
               <h3>Tracker defaults</h3>
-              <p class="summary-copy">Choose when the historical timeline starts and add any extra known template sources.</p>
+              <p class="summary-copy">Choose when the history starts and add any extra manual templates you want to keep in the fallback path.</p>
             </div>
           </div>
           <div class="form-grid">
@@ -203,7 +354,7 @@ function renderSetupSection(state, bundleView) {
           </div>
           <div class="button-row" style="margin-top: 0.95rem;">
             <button class="button" type="button" data-action="add-source">Add source</button>
-            <button class="danger-button" type="button" data-action="reset-app">Reset local data</button>
+            <button class="danger-button" type="button" data-action="reset-app">Reset demo data</button>
           </div>
         </div>
 
@@ -211,7 +362,7 @@ function renderSetupSection(state, bundleView) {
           <div class="summary-head">
             <div>
               <h3>Completion rule</h3>
-              <p class="summary-copy">The next target month advances only when every active source is imported or explicitly skipped.</p>
+              <p class="summary-copy">A month advances when every active fallback source is imported, synced, or explicitly skipped.</p>
             </div>
             <span class="status-pill" data-state="${bundleView.complete ? "complete" : "missing"}">
               ${bundleView.complete ? "ready" : `${bundleView.missingRequired.length} required missing`}
@@ -238,10 +389,10 @@ function renderImportSection(bundleView) {
     <section class="section">
       <div class="section-header">
         <div>
-          <h2 class="section-title">Monthly Import</h2>
+          <h2 class="section-title">Manual Import Recovery</h2>
           <p class="section-copy">
-            Upload files only for ${escapeHtml(bundleView.label)}. The importer checks the template,
-            source label, and month before it touches your saved state.
+            Upload files only for ${escapeHtml(bundleView.label)}. This path is for manual-only providers,
+            replacements, or cases where a live sync is missing or unsupported.
           </p>
         </div>
         <span class="status-pill" data-state="${bundleView.complete ? "complete" : "missing"}">
@@ -253,7 +404,7 @@ function renderImportSection(bundleView) {
         <div class="file-drop">
           <strong>Upload CSV or TSV bundle</strong>
           <p class="tiny-copy">
-            v1 uses strict templates. If you re-upload a source that already exists for the month, the app will ask before replacing it.
+            The importer still uses strict templates. If you re-upload a source that already exists for the month, the app replaces that source’s manual data.
           </p>
           <label class="file-button">
             Choose files
@@ -264,7 +415,7 @@ function renderImportSection(bundleView) {
           <div class="summary-head">
             <div>
               <h3>Checklist for ${escapeHtml(bundleView.label)}</h3>
-              <p class="summary-copy">Required and optional sources share the same target month.</p>
+              <p class="summary-copy">Synced providers and manual uploads both satisfy the same monthly checklist.</p>
             </div>
           </div>
           <ul class="detail-list">
@@ -285,6 +436,14 @@ function renderImportSection(bundleView) {
   `;
 }
 
+function importRecordMeta(importRecord) {
+  if (importRecord.sourceKind === "truelayer") {
+    return `${importRecord.templateName} • ${importRecord.providerId || "provider pending"} • ${importRecord.syncRunId || "current sync"}`;
+  }
+
+  return `${importRecord.templateName} • ${importRecord.fileName || "manual import"}`;
+}
+
 function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
   const summary = explainSnapshot(snapshot);
 
@@ -294,7 +453,7 @@ function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
         <div>
           <h2 class="section-title">Month Review</h2>
           <p class="section-copy">
-            Review imported totals, warnings, and the contribution breakdown behind your savings rate.
+            Review synced and imported totals together, inspect the savings-rate ingredients, and lock the month once it feels trustworthy.
           </p>
         </div>
         <div class="button-row">
@@ -319,8 +478,8 @@ function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
         !snapshot
           ? `
             <div class="callout" data-tone="warning">
-              <strong>No imported data yet</strong>
-              <p class="tiny-copy">As soon as at least one source is uploaded for this month, the review cards will populate here.</p>
+              <strong>No data yet for this month</strong>
+              <p class="tiny-copy">A sync or manual import will populate the review cards here as soon as one source lands.</p>
             </div>
           `
           : `
@@ -348,7 +507,7 @@ function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
                 <div class="summary-head">
                   <div>
                     <h3>Savings-rate ingredients</h3>
-                    <p class="summary-copy">This is the monthly breakdown the tracker uses before it calculates the two rates.</p>
+                    <p class="summary-copy">This is the monthly breakdown used before the two savings-rate formulas are applied.</p>
                   </div>
                 </div>
                 <ul class="number-list">
@@ -364,7 +523,7 @@ function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
                 <div class="summary-head">
                   <div>
                     <h3>Accessible vs pension</h3>
-                    <p class="summary-copy">Investment balances stay split so the FIRE calculator can distinguish early FI from pension-supported retirement.</p>
+                    <p class="summary-copy">Balances stay split so the FIRE calculator can separate early-access wealth from pension-locked assets.</p>
                   </div>
                 </div>
                 <ul class="number-list">
@@ -397,9 +556,11 @@ function renderReviewSection(state, snapshot, reviewMonth, bundleView) {
                       <div class="review-head">
                         <div>
                           <h3>${escapeHtml(importRecord.sourceName)}</h3>
-                          <p class="review-copy">${escapeHtml(importRecord.templateName)} • ${escapeHtml(importRecord.fileName)}</p>
+                          <p class="review-copy">${escapeHtml(importRecordMeta(importRecord))}</p>
                         </div>
-                        <span class="status-pill" data-state="complete">imported</span>
+                        <span class="status-pill" data-state="${escapeHtml(importRecord.sourceKind === "truelayer" ? "connected" : "complete")}">
+                          ${escapeHtml(importRecord.sourceKind === "truelayer" ? "synced" : "manual")}
+                        </span>
                       </div>
                       <ul class="number-list">
                         <li><span>Expenses</span><strong>${escapeHtml(formatCurrency(importRecord.summary.expenseTotal))}</strong></li>
@@ -427,7 +588,7 @@ function renderFireSection(state, dashboard) {
         <div>
           <h2 class="section-title">FIRE Playground</h2>
           <p class="section-copy">
-            Start from imported numbers, then nudge assumptions until the timeline feels right. Scenario inputs never modify the stored month snapshots.
+            Start from the latest synced and imported snapshot, then nudge assumptions without mutating the underlying ledger.
           </p>
         </div>
       </div>
@@ -436,8 +597,8 @@ function renderFireSection(state, dashboard) {
         !scenario
           ? `
             <div class="callout" data-tone="warning">
-              <strong>Waiting for imported data</strong>
-              <p class="tiny-copy">Complete at least one month to seed the calculator with real expenses and balances.</p>
+              <strong>Waiting for data</strong>
+              <p class="tiny-copy">Complete at least one month with a sync or manual import to seed the calculator.</p>
             </div>
           `
           : `
@@ -494,7 +655,7 @@ function renderFireSection(state, dashboard) {
                 <article class="fire-result">
                   <span>Scenario inputs</span>
                   <strong>${escapeHtml(scenario.formatted.annualReturn)} annual return</strong>
-                  <p class="tiny-copy">Editable assumptions stay separate from the actual imported month data.</p>
+                  <p class="tiny-copy">Editable assumptions stay separate from the actual synced and imported data.</p>
                 </article>
               </div>
             </div>
@@ -508,22 +669,22 @@ function renderTemplateSection() {
   const cards = [
     {
       title: "Monzo / Revolut bank CSVs",
-      copy: "Expenses, savings funding, investment funding, and closing balance in a single month-labeled file.",
+      copy: "Fallback format for bank expenses, savings funding, investment funding, and closing balance.",
       file: "sample-data/2026-01-monzo-current.csv"
     },
     {
       title: "Amex card CSV",
-      copy: "Strictly expense, refund, or payment rows. Payments are treated as transfers, not expenses.",
+      copy: "Fallback format for expenses, refunds, and payments without double-counting the card repayment.",
       file: "sample-data/2026-01-amex-card.csv"
     },
     {
       title: "Investment & pension summaries",
-      copy: "Monthly ending balances plus contribution rows for accessible accounts and pension accounts.",
+      copy: "Manual-only v1 path for Trading 212 and Aviva, with balances and monthly contribution rows.",
       file: "sample-data/2026-01-brokerage.csv"
     },
     {
       title: "Compensation summary",
-      copy: "Cash salary, cash bonus, vested stock gross, retained stock value, and invested bonus for the month.",
+      copy: "Manual-only v1 path for stock compensation, retained value, and bonus investing inputs.",
       file: "sample-data/2026-01-compensation.csv"
     }
   ];
@@ -534,7 +695,7 @@ function renderTemplateSection() {
         <div>
           <h2 class="section-title">Template Guides</h2>
           <p class="section-copy">
-            These sample files are the contract the importer currently understands. Use them as the baseline when you prepare your real exports.
+            These sample files remain the contract for the manual fallback path while the backend handles connected providers.
           </p>
         </div>
       </div>
@@ -565,13 +726,14 @@ export function renderApp(root, { state, dashboard, targetMonth, reviewMonth, fl
       ${renderHero(targetMonth, state)}
       ${renderFlash(flash)}
       ${renderMetrics(dashboard)}
+      ${renderConnectionsSection(state)}
       ${renderSetupSection(state, bundleView)}
       ${renderImportSection(bundleView)}
       ${renderReviewSection(state, snapshot, reviewMonth, reviewBundle)}
       ${renderFireSection(state, dashboard)}
       ${renderTemplateSection()}
       <p class="footer-note">
-        Local-first prototype. Data is stored in this browser only until you add a backend or sync layer.
+        Server-backed demo with persistent JSON state and TrueLayer-compatible connection flows. Add live TrueLayer credentials to move beyond mock syncs.
       </p>
     </div>
   `;

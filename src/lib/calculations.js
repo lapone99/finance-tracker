@@ -1,5 +1,6 @@
-import { compareMonth, monthDistance, monthIsInWindow, monthLabel, monthRange, shiftMonth, toMonthKey } from "./months.js";
-import { clamp, formatCurrency, formatMultiple, formatPercent, roundTo, sum } from "./utils.js";
+import { compareMonth, monthIsInWindow, monthLabel, monthRange, shiftMonth, toMonthKey } from "./months.js";
+import { formatCurrency, formatMultiple, formatPercent, roundTo, sum } from "./utils.js";
+import { buildLedgerMonthlySnapshot, recomputeMonthlySnapshots } from "./ledger.js";
 
 function getExpectedSources(sources, month) {
   return sources.filter((source) => source.active && monthIsInWindow(month, source.activeFrom, source.activeTo));
@@ -13,28 +14,43 @@ export function buildMonthBundleView(state, month) {
     notes: ""
   };
   const expectedSources = getExpectedSources(state.config.sources, month);
+  const snapshotImports = state.monthlySnapshots?.[month]?.imports || [];
 
   const sources = expectedSources.map((source) => {
     const imported = record.imports[source.id];
     const skipped = record.skippedSourceIds.includes(source.id);
+    const linkedConnection = (state.connections || []).find((connection) =>
+      (connection.linkedManualSourceIds || []).includes(source.id)
+    );
+    const syncedImport = linkedConnection
+      ? snapshotImports.find(
+          (recordedImport) =>
+            recordedImport.sourceKind === "truelayer" && recordedImport.connectionId === linkedConnection.id
+        )
+      : null;
     let status = "missing";
 
     if (imported) {
       status = "complete";
     } else if (skipped) {
       status = "skipped";
+    } else if (syncedImport) {
+      status = "synced";
     }
 
     return {
       ...source,
       status,
-      importRecord: imported || null
+      importRecord: imported || syncedImport || null,
+      linkedConnection
     };
   });
 
   const missingRequired = sources.filter((source) => source.required && source.status === "missing");
   const missingOptional = sources.filter((source) => !source.required && source.status === "missing");
-  const complete = sources.every((source) => source.status === "complete" || source.status === "skipped");
+  const complete = sources.every((source) =>
+    source.status === "complete" || source.status === "synced" || source.status === "skipped"
+  );
 
   return {
     month,
@@ -63,6 +79,14 @@ export function getTargetMonth(state, currentMonth = toMonthKey()) {
 }
 
 export function createMonthlySnapshot(state, month) {
+  if (state.monthlySnapshots?.[month]) {
+    return state.monthlySnapshots[month];
+  }
+
+  if (state.normalizedEntries?.length || state.balanceSnapshots?.length) {
+    return buildLedgerMonthlySnapshot(state, month);
+  }
+
   const bundle = buildMonthBundleView(state, month);
   const imports = bundle.sources
     .map((source) => source.importRecord)
@@ -187,6 +211,10 @@ export function createMonthlySnapshot(state, month) {
 }
 
 export function getCompletedSnapshots(state) {
+  if (state.monthlySnapshots && Object.keys(state.monthlySnapshots).length) {
+    return Object.values(state.monthlySnapshots).sort((left, right) => compareMonth(left.month, right.month));
+  }
+
   return Object.keys(state.months)
     .sort(compareMonth)
     .map((month) => createMonthlySnapshot(state, month))
@@ -194,6 +222,11 @@ export function getCompletedSnapshots(state) {
 }
 
 export function getReviewMonths(state) {
+  if (state.monthlySnapshots && Object.keys(state.monthlySnapshots).length) {
+    const months = new Set([...Object.keys(state.monthlySnapshots), getTargetMonth(state)]);
+    return [...months].sort(compareMonth).reverse();
+  }
+
   const targetMonth = getTargetMonth(state);
   return monthRange(state.meta.trackingStartMonth, targetMonth).reverse();
 }
@@ -274,6 +307,10 @@ function monthsToReadable(months) {
 }
 
 export function buildDashboardModel(state) {
+  if (!state.monthlySnapshots && (state.normalizedEntries?.length || state.balanceSnapshots?.length)) {
+    recomputeMonthlySnapshots(state);
+  }
+
   const snapshots = getCompletedSnapshots(state);
   const latestSnapshot = snapshots[snapshots.length - 1] || null;
   const rollingExpenseAverage = computeRollingExpenseAverage(snapshots);
@@ -409,9 +446,24 @@ export function explainSnapshot(snapshot) {
     return null;
   }
 
+  const syncedSources = snapshot.imports.filter((record) => record.sourceKind === "truelayer").length;
+  const manualSources = snapshot.imports.length - syncedSources;
+  let summary = `${snapshot.label} combines ${snapshot.imports.length} source${snapshot.imports.length === 1 ? "" : "s"}.`;
+
+  if (syncedSources || manualSources) {
+    const fragments = [];
+    if (syncedSources) {
+      fragments.push(`${syncedSources} synced`);
+    }
+    if (manualSources) {
+      fragments.push(`${manualSources} manual`);
+    }
+    summary = `${snapshot.label} combines ${fragments.join(" and ")} source${snapshot.imports.length === 1 ? "" : "s"}.`;
+  }
+
   return {
     headline: snapshot.complete ? "Month complete" : "Month still open",
-    summary: `${snapshot.label} combines ${snapshot.imports.length} imported source${snapshot.imports.length === 1 ? "" : "s"}.`,
+    summary,
     totals: [
       ["Expenses", formatCurrency(snapshot.expenseTotal)],
       ["Gross compensation", formatCurrency(snapshot.compensation.grossCompensation)],

@@ -1,5 +1,6 @@
 import { parseDelimitedText } from "./csv.js";
 import { detectTemplate, extractSourceLabel } from "./templates.js";
+import { ingestManualImport, recomputeMonthlySnapshots } from "./ledger.js";
 import { normalizeKey } from "./utils.js";
 import { monthIsInWindow } from "./months.js";
 
@@ -64,6 +65,7 @@ export function parseImportFile({ state, fileName, text, targetMonth }) {
 }
 
 export function applyImportToDraft(draft, importedSource) {
+  const source = draft.config.sources.find((candidate) => candidate.id === importedSource.sourceId);
   const monthRecord = draft.months[importedSource.month] || {
     month: importedSource.month,
     locked: false,
@@ -76,4 +78,9 @@ export function applyImportToDraft(draft, importedSource) {
   monthRecord.skippedSourceIds = monthRecord.skippedSourceIds.filter((sourceId) => sourceId !== importedSource.sourceId);
   monthRecord.locked = false;
   draft.months[importedSource.month] = monthRecord;
+
+  if (source) {
+    ingestManualImport(draft, importedSource, source);
+    recomputeMonthlySnapshots(draft);
+  }
 }

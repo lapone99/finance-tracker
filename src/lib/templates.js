@@ -1,4 +1,4 @@
-import { parseAmount, slugify, sum, unique, normalizeKey } from "./utils.js";
+import { parseAmount, slugify, unique, normalizeKey } from "./utils.js";
 
 function buildBaseImport(source, template, month, fileName) {
   return {
@@ -9,6 +9,7 @@ function buildBaseImport(source, template, month, fileName) {
     fileName,
     month,
     importedAt: new Date().toISOString(),
+    rawRows: [],
     summary: {
       expenseTotal: 0,
       incomeTotal: 0,
@@ -70,6 +71,7 @@ function parseBankLikeImport(source, template, rows, fileName, options) {
   const base = buildBaseImport(source, template, collectSingleMonth(rows).month, fileName);
   const { warnings } = collectSingleMonth(rows);
   base.warnings.push(...warnings);
+  base.rawRows = rows.map((row) => ({ ...row }));
 
   let lastClosingBalance = null;
 
@@ -128,6 +130,7 @@ function parseAmexImport(source, template, rows, fileName) {
   const base = buildBaseImport(source, template, collectSingleMonth(rows).month, fileName);
   const { warnings } = collectSingleMonth(rows);
   base.warnings.push(...warnings);
+  base.rawRows = rows.map((row) => ({ ...row }));
 
   let lastClosingBalance = null;
 
@@ -170,6 +173,7 @@ function parseBrokerImport(source, template, rows, fileName) {
   const base = buildBaseImport(source, template, collectSingleMonth(rows).month, fileName);
   const { warnings } = collectSingleMonth(rows);
   base.warnings.push(...warnings);
+  base.rawRows = rows.map((row) => ({ ...row }));
 
   base.accounts = rows.map((row, index) => {
     const accessibility = normalizeKey(row["Accessibility"] || "") === "pension" ? "pension" : "accessible";
@@ -199,6 +203,7 @@ function parsePensionImport(source, template, rows, fileName) {
   const base = buildBaseImport(source, template, collectSingleMonth(rows).month, fileName);
   const { warnings } = collectSingleMonth(rows);
   base.warnings.push(...warnings);
+  base.rawRows = rows.map((row) => ({ ...row }));
 
   base.accounts = rows.map((row, index) => {
     base.summary.pensionEmployeeContribution += Math.abs(parseAmount(row["Employee Contribution"]));
@@ -220,6 +225,7 @@ function parseCompensationImport(source, template, rows, fileName) {
   const base = buildBaseImport(source, template, collectSingleMonth(rows).month, fileName);
   const { warnings } = collectSingleMonth(rows);
   base.warnings.push(...warnings);
+  base.rawRows = rows.map((row) => ({ ...row }));
 
   rows.forEach((row) => {
     base.summary.cashSalary += Math.abs(parseAmount(row["Cash Salary"]));
